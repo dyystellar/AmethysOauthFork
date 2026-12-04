@@ -9,8 +9,10 @@ import static net.kdt.pojavlaunch.Tools.isOnline;
 import android.Manifest;
 import android.app.NotificationManager;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
@@ -73,6 +75,23 @@ import java.util.Locale;
 
 public class LauncherActivity extends BaseActivity {
     public static final String SETTING_FRAGMENT_TAG = "SETTINGS_FRAGMENT";
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleMicrosoftRedirect(intent);
+    }
+
+    private void handleMicrosoftRedirect(Intent intent) {
+        if (intent == null) return;
+        Uri data = intent.getData();
+        if (data != null && "ms-xal-00000000402b5328".equals(data.getScheme())) {
+            ExtraCore.setValue(ExtraConstants.MICROSOFT_LOGIN_TODO, data);
+            Toast.makeText(this, "Login started !", Toast.LENGTH_SHORT).show();
+            Tools.backToMainMenu(this);
+        }
+    }
 
     public final ActivityResultLauncher<Object> modInstallerLauncher =
             registerForActivityResult(new OpenDocumentWithExtension("jar"), (data)->{
@@ -347,6 +366,8 @@ public class LauncherActivity extends BaseActivity {
         mProgressLayout.observe(ProgressLayout.INSTALL_MODPACK);
         mProgressLayout.observe(ProgressLayout.AUTHENTICATE_MICROSOFT);
         mProgressLayout.observe(ProgressLayout.DOWNLOAD_VERSION_LIST);
+
+        handleMicrosoftRedirect(getIntent());
     }
 
     @Override
