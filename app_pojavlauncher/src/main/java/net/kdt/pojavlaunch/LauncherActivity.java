@@ -76,6 +76,23 @@ import java.util.Locale;
 public class LauncherActivity extends BaseActivity {
     public static final String SETTING_FRAGMENT_TAG = "SETTINGS_FRAGMENT";
 
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleMicrosoftRedirect(intent);
+    }
+
+    private void handleMicrosoftRedirect(Intent intent) {
+        if (intent == null) return;
+        Uri data = intent.getData();
+        if (data != null && "ms-xal-00000000402b5328".equals(data.getScheme())) {
+            ExtraCore.setValue(ExtraConstants.MICROSOFT_LOGIN_TODO, data);
+            Toast.makeText(this, "Login started !", Toast.LENGTH_SHORT).show();
+            Tools.backToMainMenu(this);
+        }
+    }
+
     public final ActivityResultLauncher<Object> modInstallerLauncher =
             registerForActivityResult(new OpenDocumentWithExtension("jar"), (data)->{
                 if(data != null) Tools.launchModInstaller(this, data);
@@ -184,4 +201,313 @@ public class LauncherActivity extends BaseActivity {
             return false;
         }
         MinecraftProfile prof = LauncherProfiles.mainProfileJson.profiles.get(selectedProfile);
-        if (prof == null || prof.lastVersionId == null || "Unknown".
+        if (prof == null || prof.lastVersionId == null || "Unknown".equals(prof.lastVersionId)){
+            Toast.makeText(this, R.string.error_no_version, Toast.LENGTH_LONG).show();
+            return false;
+        }
+
+        if(mAccountSpinner.getSelectedAccount() == null){
+            Toast.makeText(this, R.string.no_saved_accounts, Toast.LENGTH_LONG).show();
+            ExtraCore.setValue(ExtraConstants.SELECT_AUTH_METHOD, true);
+            return false;
+        }
+
+        // Override whatever version is in use and replace it with lwjgl3ify if needed
+        List<File> lwjgl3ifyJars = getMods("lwjgl3ify-3");
+        if (!lwjgl3ifyJars.isEmpty()) {
+            if (lwjgl3ifyJars.size() > 1) {
+                // "Duplicate LWJGL3ify jars found, cannot launch."
+                Tools.dialogOnUiThread(this, R.string.global_error, R.string.mc_download_failed);
+                return false;
+            }
+
+            File lwjgl3ifyJar = lwjgl3ifyJars.get(0);
+
+            // If the version contains lwjgl3ify, its probably someone who knows what they're doing
+            // so lets leave that alone
+            if (!prof.lastVersionId.toLowerCase().contains("lwjgl3ify")) {
+                try {
+                    prof.lastVersionId = LWJGL3ifyUtils.installJson(lwjgl3ifyJar).id;
+                } catch (IOException e) {
+                    throw new RuntimeException(e);
+                }
+                LauncherProfiles.mainProfileJson.profiles.put(selectedProfile, prof);
+                LauncherProfiles.write();
+
+
+            }
+            // We just installed a json, we need internet + online acc to download so we add super
+            // basic detection whether lwjgl3ify assets were downloaded
+            try {
+                String jsonPath = LWJGL3ifyUtils.getJsonPath(LWJGL3ifyUtils.getProfileID(lwjgl3ifyJar));
+                File lwjgl3ifyClientJar = new File(jsonPath.replace(".json", ".jar"));
+                if (!lwjgl3ifyClientJar.exists()){
+                    if (mAccountSpinner.getSelectedAccount().isLocal() || !isOnline(this)){
+                        Tools.dialogOnUiThread(this, R.string.global_error, R.string.mc_download_failed);
+                        return false;
+                    }
+                }
+            } catch (IOException e) {
+                throw new RuntimeException(e);
+            }
+        }
+
+        String normalizedVersionId = AsyncMinecraftDownloader.normalizeVersionId(prof.lastVersionId);
+        JMinecraftVersionList.Version mcVersion = AsyncMinecraftDownloader.getListedVersion(normalizedVersionId);
+
+        // Do not load when is a modded version or older than minecraft 1.3 on demo account
+        if (mAccountSpinner.getSelectedAccount().isDemo()) {
+            boolean isOlderThan13 = true;
+
+            if (mcVersion != null) {
+                try {
+                    isOlderThan13 = DateUtils.dateBefore(DateUtils.parseReleaseDate(mcVersion.releaseTime), 2012, 6, 22);
+                } catch (ParseException ignored) {}
+            }
+
+            if (isOlderThan13) {
+                hasNoOnlineProfileDialog(this, getString(R.string.global_error), getString(R.string.demo_versions_supported));
+                return false;
+            }
+        }
+
+        new MinecraftDownloader().start(
+                this,
+                mcVersion,
+                normalizedVersionId,
+                new ContextAwareDoneListener(this, normalizedVersionId)
+        );
+        return false;
+    };
+
+    private final TaskCountListener mDoubleLaunchPreventionListener = taskCount -> {
+        // Hide the notification that starts the game if there are tasks executing.
+        // Prevents the user from trying to launch the game with tasks ongoing.
+        if(taskCount > 0) {
+            Tools.runOnUiThread(() ->
+                    mNotificationManager.cancel(NotificationUtils.NOTIFICATION_ID_GAME_START)
+            );
+        }
+    };
+
+    private ActivityResultLauncher<String> mRequestNotificationPermissionLauncher;
+    private ActivityResultLauncher<String> mRequestMicrophonePermissionLauncher;
+    private WeakReference<Runnable> mRequestNotificationPermissionRunnable;
+    private WeakReference<Runnable> mRequestMicrophonePermissionRunnable;
+
+    @Override
+    protected boolean shouldIgnoreNotch() {
+        return getResources().getConfiguration().orientation == ORIENTATION_PORTRAIT;
+    }
+
+    @Override
+    public boolean setFullscreen() {
+        return false;
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_pojav_launcher);
+        FragmentManager fragmentManager = getSupportFragmentManager();
+        // If we don't have a back stack root yet...
+        if(fragmentManager.getBackStackEntryCount() < 1) {
+            // Manually add the first fragment to the backstack to get easily back to it
+            // There must be a better way to handle the root though...
+            // (artDev: No, there is not. I've spent days researching this for another unrelated project.)
+            fragmentManager.beginTransaction()
+                    .setReorderingAllowed(true)
+                    .addToBackStack("ROOT")
+                    .add(R.id.container_fragment, MainMenuFragment.class, null, "ROOT").commit();
+        }
+
+
+        IconCacheJanitor.runJanitor();
+        mRequestNotificationPermissionLauncher = registerForActivityResult(
+                new ActivityResultContracts.RequestPermission(),
+                isAllowed -> {
+                    if(!isAllowed) handleNoNotificationPermission();
+                    else {
+                        Runnable runnable = Tools.getWeakReference(mRequestNotificationPermissionRunnable);
+                        if(runnable != null) runnable.run();
+                    }
+                }
+        );
+        mRequestMicrophonePermissionLauncher = registerForActivityResult(
+                new ActivityResultContracts.RequestPermission(),
+                isAllowed -> {
+                    if(!isAllowed) handleNoNotificationPermission();
+                    else {
+                        Runnable runnable = Tools.getWeakReference(mRequestMicrophonePermissionRunnable);
+                        if(runnable != null) runnable.run();
+                    }
+                }
+        );
+        getWindow().setBackgroundDrawable(null);
+        bindViews();
+        checkNotificationPermission();
+        mNotificationManager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        ProgressKeeper.addTaskCountListener(mDoubleLaunchPreventionListener);
+        ProgressKeeper.addTaskCountListener((mProgressServiceKeeper = new ProgressServiceKeeper(this)));
+
+        mSettingsButton.setOnClickListener(mSettingButtonListener);
+        ProgressKeeper.addTaskCountListener(mProgressLayout);
+        ExtraCore.addExtraListener(ExtraConstants.BACK_PREFERENCE, mBackPreferenceListener);
+        ExtraCore.addExtraListener(ExtraConstants.SELECT_AUTH_METHOD, mSelectAuthMethod);
+
+        ExtraCore.addExtraListener(ExtraConstants.LAUNCH_GAME, mLaunchGameListener);
+
+        new AsyncVersionList().getVersionList(versions -> ExtraCore.setValue(ExtraConstants.RELEASE_TABLE, versions), false);
+
+        mInstallTracker = new ModloaderInstallTracker(this);
+
+        mProgressLayout.observe(ProgressLayout.DOWNLOAD_MINECRAFT);
+        mProgressLayout.observe(ProgressLayout.UNPACK_RUNTIME);
+        mProgressLayout.observe(ProgressLayout.INSTALL_MODPACK);
+        mProgressLayout.observe(ProgressLayout.AUTHENTICATE_MICROSOFT);
+        mProgressLayout.observe(ProgressLayout.DOWNLOAD_VERSION_LIST);
+
+        handleMicrosoftRedirect(getIntent());
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        ContextExecutor.setActivity(this);
+        mInstallTracker.attach();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        ContextExecutor.clearActivity();
+        mInstallTracker.detach();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        getSupportFragmentManager().registerFragmentLifecycleCallbacks(mFragmentCallbackListener, true);
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        mProgressLayout.cleanUpObservers();
+        ProgressKeeper.removeTaskCountListener(mProgressLayout);
+        ProgressKeeper.removeTaskCountListener(mProgressServiceKeeper);
+        ExtraCore.removeExtraListenerFromValue(ExtraConstants.BACK_PREFERENCE, mBackPreferenceListener);
+        ExtraCore.removeExtraListenerFromValue(ExtraConstants.SELECT_AUTH_METHOD, mSelectAuthMethod);
+        ExtraCore.removeExtraListenerFromValue(ExtraConstants.LAUNCH_GAME, mLaunchGameListener);
+
+        getSupportFragmentManager().unregisterFragmentLifecycleCallbacks(mFragmentCallbackListener);
+    }
+
+    /** Custom implementation to feel more natural when a backstack isn't present */
+    @Override
+    public void onBackPressed() {
+        MicrosoftLoginFragment fragment = (MicrosoftLoginFragment) getVisibleFragment(MicrosoftLoginFragment.TAG);
+        if(fragment != null){
+            if(fragment.canGoBack()){
+                fragment.goBack();
+                return;
+            }
+        }
+
+        // Check if we are at the root then
+        if(getVisibleFragment("ROOT") != null){
+            finish();
+        }
+
+        super.onBackPressed();
+    }
+
+    @Override
+    public void onAttachedToWindow() {
+        LauncherPreferences.computeNotchSize(this);
+    }
+
+    @SuppressWarnings("SameParameterValue")
+    private Fragment getVisibleFragment(String tag){
+        Fragment fragment = getSupportFragmentManager().findFragmentByTag(tag);
+        if(fragment != null && fragment.isVisible()) {
+            return fragment;
+        }
+        return null;
+    }
+
+    @SuppressWarnings("unused")
+    private Fragment getVisibleFragment(int id){
+        Fragment fragment = getSupportFragmentManager().findFragmentById(id);
+        if(fragment != null && fragment.isVisible()) {
+            return fragment;
+        }
+        return null;
+    }
+
+    private void checkNotificationPermission() {
+        if(LauncherPreferences.PREF_SKIP_NOTIFICATION_PERMISSION_CHECK ||
+            checkForNotificationPermission()) {
+            return;
+        }
+
+        if(ActivityCompat.shouldShowRequestPermissionRationale(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS)) {
+            showNotificationPermissionReasoning();
+            return;
+        }
+        askForNotificationPermission(null);
+    }
+
+    private void showNotificationPermissionReasoning() {
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.notification_permission_dialog_title)
+                .setMessage(R.string.notification_permission_dialog_text)
+                .setPositiveButton(android.R.string.ok, (d, w) -> askForNotificationPermission(null))
+                .setNegativeButton(android.R.string.cancel, (d, w)-> handleNoNotificationPermission())
+                .show();
+    }
+
+    private void handleNoNotificationPermission() {
+        LauncherPreferences.PREF_SKIP_NOTIFICATION_PERMISSION_CHECK = true;
+        LauncherPreferences.DEFAULT_PREF.edit()
+                .putBoolean(LauncherPreferences.PREF_KEY_SKIP_NOTIFICATION_CHECK, true)
+                .apply();
+        Toast.makeText(this, R.string.notification_permission_toast, Toast.LENGTH_LONG).show();
+    }
+
+    public boolean checkForNotificationPermission() {
+        return Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_DENIED;
+    }
+    public boolean checkForMicrophonePermission() {
+        return ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_DENIED;
+    }
+
+    public void askForNotificationPermission(Runnable onSuccessRunnable) {
+        if(Build.VERSION.SDK_INT < 33) return;
+        if(onSuccessRunnable != null) {
+            mRequestNotificationPermissionRunnable = new WeakReference<>(onSuccessRunnable);
+        }
+        mRequestNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
+    }
+
+    public void askForMicrophonePermission(Runnable onSuccessRunnable) {
+        if(onSuccessRunnable != null) {
+            mRequestMicrophonePermissionRunnable = new WeakReference<>(onSuccessRunnable);
+        }
+        mRequestMicrophonePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO);
+    }
+
+    /** Stuff all the view boilerplate here */
+    private void bindViews(){
+        mFragmentView = findViewById(R.id.container_fragment);
+        mSettingsButton = findViewById(R.id.setting_button);
+        mAccountSpinner = findViewById(R.id.account_spinner);
+        mProgressLayout = findViewById(R.id.progress_layout);
+    }
+}
