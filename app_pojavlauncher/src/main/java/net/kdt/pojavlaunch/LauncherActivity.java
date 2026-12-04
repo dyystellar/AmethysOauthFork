@@ -423,4 +423,21 @@ public class LauncherActivity extends BaseActivity {
     @SuppressWarnings("SameParameterValue")
     private Fragment getVisibleFragment(String tag){
         Fragment fragment = getSupportFragmentManager().findFragmentByTag(tag);
-        if(fragment != null && fragment.isV
+        if(fragment != null && fragment.isVisible()) {
+            return fragment;
+        }
+        return null;
+    }
+
+    @SuppressWarnings("unused")
+    private Fragment getVisibleFragment(int id){
+        Fragment fragment = getSupportFragmentManager().findFragmentById(id);
+        if(fragment != null && fragment.isVisible()) {
+            return fragment;
+        }
+        return null;
+    }
+
+    private void checkNotificationPermission() {
+        if(LauncherPreferences.PREF_SKIP_NOTIFICATION_PERMISSION_CHECK ||
+            checkForNotificationPermission()) {
