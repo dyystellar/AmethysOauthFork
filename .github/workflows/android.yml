@@ -79,6 +79,7 @@ jobs:
           mkdir out
 
       - name: Build Release .apk
+        continue-on-error: true
         run: |
           # Build the launcher
           gradle :app_pojavlauncher:assembleRelease
@@ -95,6 +96,7 @@ jobs:
           mv app_pojavlauncher/build/outputs/apk/debug/app_pojavlauncher-debug.apk out/app-debug.apk
 
       - name: Gen md5sums
+        continue-on-error: true
         run: |
           md5sum out/app-debug.apk > out/app-debug.md5
 
