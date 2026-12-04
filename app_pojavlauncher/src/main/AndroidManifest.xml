@@ -65,14 +65,10 @@
 
         <activity
             android:name=".LauncherActivity"
-            android:label="@string/app_short_name"
-            android:windowSoftInputMode="adjustResize" />
-
-        <!-- Microsoft OAuth external browser callback activity -->
-        <activity
-            android:name=".ui.activity.MicrosoftLoginActivity"
             android:exported="true"
-            android:launchMode="singleTask">
+            android:label="@string/app_short_name"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
